@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Building2, FileText, Globe, Link2, Loader2, Pencil, Send, Square } from 'lucide-react'
+import { Building2, FileText, Globe, Link2, Loader2, Pencil, Rocket, Send, Square } from 'lucide-react'
 import type {
   ContextDoc,
   OpenRouterModel,
@@ -30,6 +30,7 @@ interface ChatViewProps {
     active_doc_ids: string[]
   }) => void
   onStopStreaming: () => void
+  onPromoteToPursuit: (sessionId: string) => void
   onUpdateSession: (patch: {
     title?: string
     company?: string | null
@@ -191,6 +192,16 @@ export function ChatView(p: ChatViewProps) {
             <option value="Interviewing">Status: Interviewing</option>
             <option value="Archived">Status: Archived</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => p.onPromoteToPursuit(session.id)}
+            title="Track and prep this role in Active Pursuits"
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
+          >
+            <Rocket className="h-3.5 w-3.5" />
+            Track Pursuit
+          </button>
 
           {session.fit_score !== null && session.fit_score !== undefined && (
             <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-semibold text-sky-300">

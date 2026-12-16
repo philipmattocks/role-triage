@@ -1,5 +1,6 @@
-import { Bookmark, Building2, ExternalLink, MapPin, Pin, Sparkles, Trash2 } from 'lucide-react'
+import { Bookmark, Building2, Calendar, ExternalLink, MapPin, Pin, Rocket, Sparkles, Trash2 } from 'lucide-react'
 import type { DiscoveredJob, DiscoveredJobStatus } from '../types'
+import { formatDiscoveredDateLabel } from '../utils/discoverDates'
 
 function scoreTone(score: number | null): string {
   if (score === null) return 'bg-slate-800 text-slate-400 border-slate-700'
@@ -16,12 +17,14 @@ function formatCost(cost: number): string {
 export function DiscoverJobDetail({
   job,
   onDeepTriage,
+  onPursueJob,
   onOpenSession,
   onSetStatus,
   onPinBoard,
 }: {
   job: DiscoveredJob
   onDeepTriage: (job: DiscoveredJob) => void
+  onPursueJob: (job: DiscoveredJob) => void
   onOpenSession: (sessionId: string) => void
   onSetStatus: (job: DiscoveredJob, status: DiscoveredJobStatus) => void
   onPinBoard: (job: DiscoveredJob) => void
@@ -55,6 +58,13 @@ export function DiscoverJobDetail({
                 {job.salary}
               </span>
             )}
+            <span
+              title={`First seen: ${new Date(job.first_seen_at).toLocaleString()}`}
+              className="inline-flex items-center gap-1 text-slate-500"
+            >
+              <Calendar className="h-3.5 w-3.5" />
+              Discovered {formatDiscoveredDateLabel(job.first_seen_at).label}
+            </span>
           </div>
         </div>
 
@@ -78,6 +88,14 @@ export function DiscoverJobDetail({
               Deep Triage
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => onPursueJob(job)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
+          >
+            <Rocket className="h-3.5 w-3.5" />
+            Pursue
+          </button>
           <a
             href={job.url}
             target="_blank"

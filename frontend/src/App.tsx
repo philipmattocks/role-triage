@@ -3,6 +3,7 @@ import { api, sendMessageStream, startTriageStream, triageDiscoveredJobStream } 
 import { ChatView } from './components/ChatView'
 import { DiscoverView } from './components/DiscoverView'
 import { NewTriageComposer } from './components/NewTriageComposer'
+import { PursuitsView } from './components/pursuits/PursuitsView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import type {
@@ -20,8 +21,10 @@ import type {
 } from './types'
 
 export default function App() {
-  const [mode, setMode] = useState<'triage' | 'discover'>('triage')
+  const [mode, setMode] = useState<'triage' | 'discover' | 'pursuits'>('triage')
   const [discoverNewCount, setDiscoverNewCount] = useState(0)
+  const [pursuitActiveCount, setPursuitActiveCount] = useState(0)
+  const [initialPursuitId, setInitialPursuitId] = useState<string | null>(null)
   const [apiKeyConfigured, setApiKeyConfigured] = useState(true)
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [contextDocs, setContextDocs] = useState<ContextDoc[]>([])
@@ -69,12 +72,14 @@ export default function App() {
       api.listContextDocs(),
       api.models(),
       api.discoverSummary(),
-    ]).then(([health, cfg, docs, modelResp, discSum]) => {
+      api.pursuitsSummary(),
+    ]).then(([health, cfg, docs, modelResp, discSum, purSum]) => {
       setApiKeyConfigured(health.api_key_configured)
       setSettings(cfg)
       setContextDocs(docs)
       setModels(modelResp.models)
       setDiscoverNewCount(discSum.new_high_fit_count || discSum.new_total_count)
+      setPursuitActiveCount(purSum.active_count)
     })
   }, [])
 
@@ -219,6 +224,22 @@ export default function App() {
     setDiscoverNewCount(sum.new_high_fit_count || sum.new_total_count)
   }, [])
 
+  const handlePromoteSessionToPursuit = async (sessionId: string) => {
+    const pursuit = await api.promoteSessionToPursuit(sessionId)
+    setInitialPursuitId(pursuit.id)
+    setMode('pursuits')
+    const purSum = await api.pursuitsSummary()
+    setPursuitActiveCount(purSum.active_count)
+  }
+
+  const handlePursueDiscoveredJob = async (job: DiscoveredJob) => {
+    const pursuit = await api.promoteDiscoveredJobToPursuit(job.id)
+    setInitialPursuitId(pursuit.id)
+    setMode('pursuits')
+    const purSum = await api.pursuitsSummary()
+    setPursuitActiveCount(purSum.active_count)
+  }
+
   if (!settings) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
@@ -229,24 +250,28 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
-      <Sidebar
-        mode={mode}
-        discoverNewCount={discoverNewCount}
-        onChangeMode={setMode}
-        sessions={sessions}
-        activeSessionId={mode === 'triage' ? (activeSession?.id ?? null) : null}
-        searchQuery={searchQuery}
-        verdictFilter={verdictFilter}
-        statusFilter={statusFilter}
-        apiKeyConfigured={apiKeyConfigured}
-        onSearchChange={setSearchQuery}
-        onVerdictFilterChange={setVerdictFilter}
-        onStatusFilterChange={setStatusFilter}
-        onSelectSession={handleSelectSession}
-        onNewTriage={handleNewTriage}
-        onDeleteSession={handleDeleteSession}
-        onOpenSettings={() => setShowSettings(true)}
-      />
+      <div className="no-print flex h-full">
+        <Sidebar
+          profileLabel={settings.profile_label}
+          mode={mode}
+          discoverNewCount={discoverNewCount}
+          pursuitActiveCount={pursuitActiveCount}
+          onChangeMode={setMode}
+          sessions={sessions}
+          activeSessionId={mode === 'triage' ? (activeSession?.id ?? null) : null}
+          searchQuery={searchQuery}
+          verdictFilter={verdictFilter}
+          statusFilter={statusFilter}
+          apiKeyConfigured={apiKeyConfigured}
+          onSearchChange={setSearchQuery}
+          onVerdictFilterChange={setVerdictFilter}
+          onStatusFilterChange={setStatusFilter}
+          onSelectSession={handleSelectSession}
+          onNewTriage={handleNewTriage}
+          onDeleteSession={handleDeleteSession}
+          onOpenSettings={() => setShowSettings(true)}
+        />
+      </div>
 
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {mode === 'discover' ? (
@@ -256,8 +281,19 @@ export default function App() {
             apiKeyConfigured={apiKeyConfigured}
             onSaveDiscoveryConfig={handleSaveDiscoveryConfig}
             onDeepTriageJob={handleDeepTriageJob}
+            onPursueJob={handlePursueDiscoveredJob}
             onOpenSession={handleSelectSession}
             onSummaryChange={handleSummaryChange}
+          />
+        ) : mode === 'pursuits' ? (
+          <PursuitsView
+            settings={settings}
+            models={models}
+            contextDocs={contextDocs}
+            apiKeyConfigured={apiKeyConfigured}
+            initialPursuitId={initialPursuitId}
+            onOpenSession={handleSelectSession}
+            onActiveCountChange={setPursuitActiveCount}
           />
         ) : activeSession ? (
           <ChatView
@@ -271,6 +307,7 @@ export default function App() {
             errorMessage={errorMessage}
             onSendMessage={handleSendMessage}
             onStopStreaming={handleStopStreaming}
+            onPromoteToPursuit={handlePromoteSessionToPursuit}
             onUpdateSession={handleUpdateSession}
           />
         ) : (

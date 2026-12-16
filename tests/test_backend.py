@@ -346,6 +346,7 @@ def test_discovery_scan_dedupe_and_promote_to_triage(tmp_path: Path, monkeypatch
     settings = client.get("/api/settings").json()
     settings["discovery"]["queries"] = ['"Forward Deployed Engineer" London']
     settings["discovery"]["include_broad_web"] = False
+    settings["discovery"]["include_google_careers"] = False
     assert client.put("/api/settings", json=settings).status_code == 200
 
     scan1 = client.post("/api/discover/scan/stream")
@@ -437,12 +438,43 @@ def test_location_filter_ignores_boilerplate_and_us_remote() -> None:
     )
     assert passes_local_filter(london_job, cfg) is True
 
+    cambridge_ma = HydratedJob(
+        dedupe_key="gh:alnylam:4",
+        source_type="greenhouse",
+        board_slug="alnylam",
+        external_id="4",
+        company="Alnylam",
+        title="Director, Product Development",
+        location="Cambridge, MA",
+        remote_policy="",
+        salary="",
+        url="https://job-boards.greenhouse.io/alnylam/jobs/4",
+        description="Cambridge MA role.",
+    )
+    assert passes_local_filter(cambridge_ma, cfg) is False
+
+    cambridge_uk = HydratedJob(
+        dedupe_key="gh:cam:5",
+        source_type="greenhouse",
+        board_slug="cam",
+        external_id="5",
+        company="UK Biotech",
+        title="Formulation Scientist",
+        location="Cambridge, UK",
+        remote_policy="Hybrid",
+        salary="",
+        url="https://job-boards.greenhouse.io/cam/jobs/5",
+        description="Cambridge UK role.",
+    )
+    assert passes_local_filter(cambridge_uk, cfg) is True
+
 
 def test_embedded_ats_and_known_board_resolution() -> None:
     from backend.ats_clients import (
         extract_embedded_ats_urls,
         infer_known_ats_from_url,
         is_excluded_web_url,
+        parse_ats_url,
     )
 
     known = infer_known_ats_from_url("https://openai.com/careers/forward-deployed-engineer-london/")
@@ -451,6 +483,21 @@ def test_embedded_ats_and_known_board_resolution() -> None:
     assert parsed_ats.ats_type == "ashby"
     assert parsed_ats.board_slug == "openai"
     assert company == "OpenAI"
+
+    dm_known = infer_known_ats_from_url("https://deepmind.google/careers/")
+    assert dm_known is not None
+    dm_ats, dm_company = dm_known
+    assert dm_ats.ats_type == "google"
+    assert dm_ats.board_slug == "deepmind"
+    assert dm_company == "Google DeepMind"
+
+    g_parsed = parse_ats_url(
+        "https://www.google.com/about/careers/applications/jobs/results/87659706503307974-forward-deployed-engineer-gen-ai"
+    )
+    assert g_parsed is not None
+    assert g_parsed.ats_type == "google"
+    assert g_parsed.board_slug == "google"
+    assert g_parsed.job_id == "87659706503307974"
 
     sample_html = """
     <html><body>
@@ -466,6 +513,9 @@ def test_embedded_ats_and_known_board_resolution() -> None:
 
     assert is_excluded_web_url("https://www.linkedin.com/jobs/view/123") is True
     assert is_excluded_web_url("https://openai.com/careers/fde") is False
+    assert is_excluded_web_url("https://jobs.chemistryworld.com/employer/123/renovos") is True
+    assert is_excluded_web_url("https://jobs.chemistryworld.com/jobs/chemistry/europe") is True
+    assert is_excluded_web_url("https://jobs.chemistryworld.com/job/41307/formulation-chemist") is False
 
 
 def test_discovery_auto_expands_ats_boards_and_masked_urls(tmp_path: Path, monkeypatch) -> None:
@@ -547,6 +597,7 @@ def test_discovery_auto_expands_ats_boards_and_masked_urls(tmp_path: Path, monke
     settings = client.get("/api/settings").json()
     settings["discovery"]["queries"] = ['"Forward Deployed Engineer" London']
     settings["discovery"]["include_broad_web"] = True
+    settings["discovery"]["include_google_careers"] = False
     assert client.put("/api/settings", json=settings).status_code == 200
 
     scan = client.post("/api/discover/scan/stream")
@@ -624,4 +675,453 @@ def test_list_discovered_jobs_role_title_filter(tmp_path: Path) -> None:
     assert applied[0]["company"] == "Forward Deployed Labs"
 
 
+def test_google_careers_parsing_and_discovery_scan(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import httpx
+    from backend.ats_clients import fetch_google_careers_jobs
+
+    sample_jobs = [
+        [
+            "87659706503307974",
+            "Forward Deployed Engineer, Gen AI, Google Cloud",
+            "https://www.google.com/about/careers/applications/signin?jobId=abc",
+            [None, "<ul><li>Ship production agentic workflows.</li></ul>"],
+            [None, "<h3>Minimum qualifications:</h3><ul><li>5 years Python experience.</li></ul>"],
+            "projects/gweb-careers-proto/tenants/1/companies/1",
+            None,
+            "Google",
+            "en-US",
+            [["London, UK", ["123 Buckingham Palace Rd"], "London", "SW1W 9SH", "England", "GB"]],
+            [None, "<p>Build bespoke agentic solutions with enterprise customers.</p>"],
+        ],
+        [
+            "77383491246793414",
+            "Manager, Applied AI Engineering, DeepMind",
+            "https://www.google.com/about/careers/applications/signin?jobId=def",
+            [None, "<ul><li>Lead applied AI engineering team.</li></ul>"],
+            [None, "<ul><li>Experience leading AI engineering teams.</li></ul>"],
+            "projects/gweb-careers-proto/tenants/1/companies/2",
+            None,
+            "DeepMind",
+            "en-US",
+            [["London, UK", ["London"], "London", "", "England", "GB"]],
+            [None, "<p>Applied AI team at DeepMind.</p>"],
+        ],
+        [
+            "99999999999999999",
+            "Account Executive, Google Cloud",
+            "https://www.google.com/about/careers/applications/signin?jobId=ghi",
+            [None, "<ul><li>Quota carrying sales.</li></ul>"],
+            [None, "<ul><li>Sales experience.</li></ul>"],
+            "projects/gweb-careers-proto/tenants/1/companies/1",
+            None,
+            "Google",
+            "en-US",
+            [["London, UK", ["London"], "London", "", "England", "GB"]],
+            [None, "<p>Enterprise sales.</p>"],
+        ],
+    ]
+    fake_html = (
+        "<html><script>AF_initDataCallback({key: 'ds:1', hash: '1', "
+        f"data:{json.dumps([sample_jobs, None, 3, 20])}, sideChannel: {{}}}});</script></html>"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=fake_html, request=request)
+
+    async def fake_search(*args, **kwargs):
+        return ([], 0.0, 0)
+
+    async def fake_google_fetch(client, *, query="", location="", max_pages=2):
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as mock_client:
+            return await fetch_google_careers_jobs(
+                mock_client, query=query, location=location, max_pages=max_pages
+            )
+
+    async def fake_screen(client, *, job, **kwargs):
+        return (
+            {
+                "quick_score": 8.8,
+                "one_line_summary": "Strong London FDE match at Google.",
+                "flags": ["Strong FDE+LLM fit"],
+                "company": job.company,
+                "title": job.title,
+                "location": job.location,
+            },
+            0.001,
+            400,
+        )
+
+    monkeypatch.setattr("backend.discovery.get_openrouter_api_key", lambda: "sk-or-test")
+    monkeypatch.setattr("backend.discovery.search_job_candidates", fake_search)
+    monkeypatch.setattr("backend.discovery.fetch_google_careers_jobs", fake_google_fetch)
+    monkeypatch.setattr("backend.discovery.screen_job_with_llm", fake_screen)
+
+    app = create_app(db_path=tmp_path / "test.db", enable_startup_scan=False)
+    client = TestClient(app)
+
+    settings = client.get("/api/settings").json()
+    settings["discovery"]["queries"] = ['"Forward Deployed Engineer" London']
+    settings["discovery"]["include_broad_web"] = False
+    settings["discovery"]["include_google_careers"] = True
+    assert client.put("/api/settings", json=settings).status_code == 200
+
+    scan = client.post("/api/discover/scan/stream")
+    assert scan.status_code == 200
+    assert "event: run_completed" in scan.text
+
+    jobs = client.get("/api/discover/jobs").json()
+    assert len(jobs) == 1
+    assert jobs[0]["source_type"] == "google"
+    assert jobs[0]["company"] == "Google"
+    assert jobs[0]["title"] == "Forward Deployed Engineer, Gen AI, Google Cloud"
+    assert "Responsibilities" in jobs[0]["description"]
+    assert "Qualifications" in jobs[0]["description"]
+    assert jobs[0]["url"] == "https://www.google.com/about/careers/applications/jobs/results/87659706503307974"
+
+
+def test_pursuits_promote_stages_study_and_streaming(tmp_path: Path, monkeypatch) -> None:
+    from backend.models import Citation
+
+    captured_instructions: list[str] = []
+
+    async def fake_stream(**kwargs):
+        captured_instructions.append(kwargs.get("instructions", ""))
+        prompt_text = kwargs["messages"][-1]["content"]
+        if "Study & Brush-Up Topics" in prompt_text:
+            content = (
+                '[{"title": "Production RAG & Hybrid Search", "category": "AI / LLM", '
+                '"priority": "high", "why_it_matters": "Role requires RAG systems over enterprise docs."}]'
+            )
+        elif "Positioning & Presentation Brief" in prompt_text:
+            content = "## 1. Pitch\nLead with Allianz Claims & IDOL search."
+        elif "CV Gap Analysis" in prompt_text:
+            content = "## Gaps\nHighlight enterprise search alongside LLM pipelines."
+        elif "complete tailored CV" in prompt_text:
+            content = "# Philip Mattocks, PhD\nTailored for RAG AI Engineer."
+        elif "cover letter" in prompt_text:
+            content = "Dear Hiring Team,\n\nI built production LLM pipelines for VectorFlow-style RAG workflows."
+        elif "Stage Prep Pack" in prompt_text:
+            content = "## Stage Prep\nExpect deep dive on RAG latency & evals."
+        elif "Study & Concept Guide" in prompt_text:
+            content = "## Core Mental Model\nRAG combines retrieval with grounded generation."
+        else:
+            content = "Great question — focus on retrieval recall and faithfulness metrics."
+
+        yield {"type": "delta", "delta": content}
+        yield {
+            "type": "final",
+            "content": content,
+            "citations": [Citation(title="Example Doc", url="https://example.com/rag")],
+            "usage": {"input_tokens": 300, "output_tokens": 120, "cost": 0.0025},
+            "model": "google/gemini-4-neon",
+        }
+
+    monkeypatch.setattr("backend.app.stream_openrouter_response", fake_stream)
+
+    app = create_app(db_path=tmp_path / "test.db", enable_startup_scan=False)
+    client = TestClient(app)
+
+    # 1. Create a triage session and promote it to a pursuit
+    triage = client.post(
+        "/api/triage/stream",
+        json={
+            "recruiter_message": "Role at VectorFlow: Applied AI Engineer (RAG & Agents)\nhttps://vectorflow.ai/jobs/1",
+            "job_description": "Build production RAG pipelines and agentic workflows.",
+            "urls": [],
+            "extra_note": "",
+        },
+    )
+    assert triage.status_code == 200
+    sessions = client.get("/api/sessions").json()
+    sess_id = sessions[0]["id"]
+    client.patch(
+        f"/api/sessions/{sess_id}",
+        json={"company": "VectorFlow", "role_title": "Applied AI Engineer", "fit_score": 8.5},
+    )
+
+    promoted = client.post(f"/api/sessions/{sess_id}/promote-pursuit")
+    assert promoted.status_code == 200
+    pursuit = promoted.json()
+    pid = pursuit["id"]
+    assert pursuit["company"] == "VectorFlow"
+    assert pursuit["role_title"] == "Applied AI Engineer"
+    assert "Philip Mattocks" in pursuit["tailored_cv_md"]
+
+    # Promoting the same session again returns the existing pursuit
+    promoted_again = client.post(f"/api/sessions/{sess_id}/promote-pursuit")
+    assert promoted_again.json()["id"] == pid
+
+    # Summary reflects 1 active pursuit
+    assert client.get("/api/pursuits/summary").json()["active_count"] == 1
+
+    # 2. Generate positioning, CV review, and tailored CV
+    pos_resp = client.post(f"/api/pursuits/{pid}/generate/positioning/stream", json={})
+    assert pos_resp.status_code == 200
+    assert "event: done" in pos_resp.text
+
+    rev_resp = client.post(f"/api/pursuits/{pid}/generate/cv-review/stream", json={})
+    assert rev_resp.status_code == 200
+
+    cv_resp = client.post(f"/api/pursuits/{pid}/generate/tailored-cv/stream", json={})
+    assert cv_resp.status_code == 200
+
+    cl_resp = client.post(
+        f"/api/pursuits/{pid}/generate/cover-letter/stream",
+        json={"extra_instruction": "Keep it under 300 words"},
+    )
+    assert cl_resp.status_code == 200
+    assert "event: done" in cl_resp.text
+
+    # 3. Interview stages + debrief carryover into next stage prep
+    st1 = client.post(
+        f"/api/pursuits/{pid}/stages",
+        json={"name": "Recruiter Screen", "stage_type": "recruiter"},
+    ).json()
+    client.patch(
+        f"/api/pursuits/{pid}/stages/{st1['id']}",
+        json={
+            "status": "completed",
+            "debrief_notes_md": "Recruiter said HM will grill on RAG chunking and evals.",
+        },
+    )
+    st2 = client.post(
+        f"/api/pursuits/{pid}/stages",
+        json={"name": "Hiring Manager", "stage_type": "hiring_manager"},
+    ).json()
+
+    prep_resp = client.post(f"/api/pursuits/{pid}/stages/{st2['id']}/prep/stream", json={})
+    assert prep_resp.status_code == 200
+    assert "event: done" in prep_resp.text
+
+    # 4. Suggest study topics & generate a study guide
+    suggested = client.post(f"/api/pursuits/{pid}/study-topics/suggest", json={})
+    assert suggested.status_code == 200
+    topics = suggested.json()
+    assert len(topics) == 1
+    assert topics[0]["title"] == "Production RAG & Hybrid Search"
+
+    guide_resp = client.post(
+        f"/api/pursuits/{pid}/study-topics/{topics[0]['id']}/generate/stream",
+        json={},
+    )
+    assert guide_resp.status_code == 200
+
+    # 5. Coach chat
+    chat_resp = client.post(
+        f"/api/pursuits/{pid}/chat/stream",
+        json={"content": "Quiz me on RAG reranking."},
+    )
+    assert chat_resp.status_code == 200
+    assert "event: done" in chat_resp.text
+
+    # 6. Reference materials (e.g. hiring manager FDE roadmap)
+    ref_created = client.post(
+        f"/api/pursuits/{pid}/references",
+        json={
+            "title": "Awesome FDE Roadmap",
+            "url": "https://github.com/pierpaolo28/Awesome-FDE-Roadmap",
+            "content": "FDEs own end-to-end customer delivery, prototyping, and rapid iteration.",
+        },
+    )
+    assert ref_created.status_code == 201
+    ref_id = ref_created.json()["id"]
+
+    # Verify enabled reference is injected into Coach system prompt
+    captured_instructions.clear()
+    client.post(
+        f"/api/pursuits/{pid}/chat/stream",
+        json={"content": "How does my background align with the FDE roadmap?"},
+    )
+    assert any("Awesome FDE Roadmap" in instr for instr in captured_instructions)
+    assert any("end-to-end customer delivery" in instr for instr in captured_instructions)
+
+    # Disabling the reference excludes it from prompts
+    client.patch(
+        f"/api/pursuits/{pid}/references/{ref_id}",
+        json={"enabled": False},
+    )
+    captured_instructions.clear()
+    client.post(
+        f"/api/pursuits/{pid}/chat/stream",
+        json={"content": "Follow up without reference."},
+    )
+    assert not any("Awesome FDE Roadmap" in instr for instr in captured_instructions)
+
+    detail = client.get(f"/api/pursuits/{pid}").json()
+    assert "Allianz Claims" in detail["positioning_md"]
+    assert "enterprise search" in detail["cv_review_md"]
+    assert "Tailored for RAG AI Engineer" in detail["tailored_cv_md"]
+    assert "production LLM pipelines" in detail["cover_letter_md"]
+    assert "RAG latency" in detail["stages"][1]["prep_notes_md"]
+    assert "Core Mental Model" in detail["study_topics"][0]["guide_md"]
+    assert len(detail["references"]) == 1
+    assert len(detail["messages"]) == 6
+    assert detail["total_cost"] > 0
+    assert any("RAG chunking and evals" in instr for instr in captured_instructions)
+
+
+
+
+def test_workday_smartrecruiters_and_jsonld_parsing() -> None:
+    import asyncio
+    import httpx
+    from backend.ats_clients import (
+        extract_embedded_ats_urls,
+        extract_job_posting_jsonld,
+        fetch_smartrecruiters_board,
+        fetch_workday_board,
+        hydrate_web_job_url,
+        parse_ats_url,
+    )
+
+    wd_board = parse_ats_url("https://gsk.wd5.myworkdayjobs.com/en-US/GSKCareers")
+    assert wd_board is not None and wd_board.ats_type == "workday"
+    assert wd_board.board_slug == "gsk.wd5/GSKCareers" and wd_board.job_id is None
+
+    wd_job = parse_ats_url(
+        "https://astrazeneca.wd3.myworkdayjobs.com/en-US/Careers/job/Cambridge-UK/Senior-Formulation-Scientist_R-123456"
+    )
+    assert wd_job is not None and wd_job.board_slug == "astrazeneca.wd3/Careers"
+    assert wd_job.job_id == "Cambridge-UK/Senior-Formulation-Scientist_R-123456"
+
+    sr = parse_ats_url("https://jobs.smartrecruiters.com/Croda/743999012345-formulation-chemist")
+    assert sr is not None and sr.ats_type == "smartrecruiters" and sr.job_id == "743999012345"
+
+    embedded = extract_embedded_ats_urls(
+        '<a href="https://gsk.wd5.myworkdayjobs.com/GSKCareers/job/Ware/Formulation_123">Apply</a>'
+    )
+    assert len(embedded) == 1 and embedded[0].ats_type == "workday"
+
+    jsonld_html = (
+        '<html><head><script type="application/ld+json">'
+        '{"@type":"JobPosting","title":"Senior Formulation Scientist - Biopolymers",'
+        '"description":"<p>Lead R&amp;D formulation of sustainable bio-based materials and coatings from bench to pilot scale in Hertfordshire, including rheology and scale-up.</p>",'
+        '"hiringOrganization":{"@type":"Organization","name":"BioMat Labs"},'
+        '"jobLocation":{"@type":"Place","address":{"addressLocality":"Harlow","addressRegion":"Essex","addressCountry":"UK"}},'
+        '"baseSalary":{"currency":"GBP","value":{"minValue":55000,"maxValue":68000}}}'
+        "</script></head><body><div id='root'></div></body></html>"
+    )
+    parsed_ld = extract_job_posting_jsonld(jsonld_html)
+    assert parsed_ld is not None and parsed_ld["company"] == "BioMat Labs"
+    assert parsed_ld["salary"] == "GBP 55000-68000"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/wday/cxs/gsk/GSKCareers/jobs"):
+            return httpx.Response(
+                200,
+                json={"jobPostings": [{"title": "Senior Formulation Scientist", "externalPath": "/job/Ware-UK/Senior-Formulation_R-999", "locationsText": "Ware, UK", "bulletFields": ["R-999"]}]},
+                request=request,
+            )
+        if "/wday/cxs/gsk/GSKCareers/job/" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "hiringOrganization": {"name": "GSK"},
+                    "jobPostingInfo": {
+                        "jobReqId": "R-999",
+                        "title": "Senior Formulation Scientist",
+                        "location": "Ware, Hertfordshire, UK",
+                        "remoteType": "Hybrid",
+                        "jobDescription": "<p>Develop oral solid dose pharmaceutical formulations.</p>",
+                        "externalUrl": "https://gsk.wd5.myworkdayjobs.com/GSKCareers/job/Ware-UK/Senior-Formulation_R-999",
+                    },
+                },
+                request=request,
+            )
+        if "api.smartrecruiters.com/v1/companies/Croda/postings" in url:
+            if "743999012345" not in url:
+                return httpx.Response(
+                    200,
+                    json={"content": [{"id": "743999012345", "name": "Formulation Chemist", "location": {"city": "London", "country": "gb", "hybrid": True}}]},
+                    request=request,
+                )
+            return httpx.Response(
+                200,
+                json={"jobAd": {"sections": {"jobDescription": {"title": "Role", "text": "<p>Formulate bio-based polymers and adhesives.</p>"}}}},
+                request=request,
+            )
+        if "biomat.example/jobs/1" in url:
+            return httpx.Response(200, text=jsonld_html, headers={"content-type": "text/html"}, request=request)
+        return httpx.Response(404, request=request)
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            wd_jobs = await fetch_workday_board(client, "gsk.wd5/GSKCareers", "GSK", search_text="Formulation")
+            assert len(wd_jobs) == 1 and wd_jobs[0].source_type == "workday"
+            assert "oral solid dose" in wd_jobs[0].description.lower()
+
+            sr_jobs = await fetch_smartrecruiters_board(client, "Croda", "Croda", query="Formulation")
+            assert len(sr_jobs) == 1 and sr_jobs[0].remote_policy == "Hybrid"
+
+            web_res = await hydrate_web_job_url(client, "https://biomat.example/jobs/1")
+            assert web_res.job is not None and web_res.job.company == "BioMat Labs"
+
+    asyncio.run(_run())
+
+
+def test_chem_profile_seeding_and_domain_neutral_prompts(tmp_path: Path) -> None:
+    from backend.models import PursuitDetail, PursuitStudyTopic
+    from backend.prompt_builder import (
+        build_cover_letter_task_prompt,
+        build_positioning_task_prompt,
+        build_study_guide_task_prompt,
+        compile_pursuit_coach_prompt,
+    )
+
+    app = create_app(
+        db_path=tmp_path / "chem.db",
+        enable_startup_scan=False,
+        profile_name="chem",
+    )
+    client = TestClient(app)
+
+    settings_json = client.get("/api/settings").json()
+    assert settings_json["profile_label"] == "R&D, Polymers & Formulation"
+    assert "Chemical Engineer" in settings_json["candidate_domain"]
+    assert "Leytonstone" in settings_json["preferences"]["commute_notes"]
+    assert settings_json["preferences"]["max_office_days"] == 4
+    assert settings_json["discovery"]["include_workday"] is True
+    assert settings_json["discovery"]["include_science_boards"] is True
+    assert settings_json["discovery"]["include_google_careers"] is False
+
+    docs = client.get("/api/context-docs").json()
+    assert len(docs) == 1
+    assert "Formulation" in docs[0]["title"]
+    assert not any("Allianz" in d["title"] for d in docs)
+
+    wl = client.get("/api/discover/watchlist").json()
+    wl_names = {w["name"] for w in wl}
+    assert "Unilever" in wl_names and "H.B. Fuller" in wl_names and "GSK" in wl_names
+    assert all(w["ats_type"] == "workday" for w in wl)
+
+    settings_obj = app.state.db.get_settings()
+    fake_pursuit = PursuitDetail(
+        id="p1",
+        company="GSK",
+        role_title="Senior Formulation Scientist",
+        job_description="Develop novel pharmaceutical formulations.",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    fake_topic = PursuitStudyTopic(
+        id="t1",
+        pursuit_id="p1",
+        title="ICH Q8 Quality by Design (QbD)",
+        category="Pharma Regulatory",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    coach = compile_pursuit_coach_prompt(settings_obj, fake_pursuit)
+    _, pos_usr = build_positioning_task_prompt(settings_obj, fake_pursuit)
+    _, cl_usr = build_cover_letter_task_prompt(settings_obj, fake_pursuit)
+    sg_sys, sg_usr = build_study_guide_task_prompt(settings_obj, fake_pursuit, fake_topic)
+
+    combined = "\n".join([coach, pos_usr, cl_usr, sg_sys, sg_usr])
+    for leaked in ("Otera", "Autonomy", "Napier", "Forward Deployed", "BM25", "chunking strategies"):
+        assert leaked not in combined
+    assert "R&D / NPD Manager, Chartered Chemist" in cl_usr
+    assert "R&D / NPD Manager, Chartered Chemist" in sg_sys
 

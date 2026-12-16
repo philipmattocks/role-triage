@@ -1,10 +1,12 @@
-import { Briefcase, Building2, Compass, Plus, Search, Settings, Trash2, X } from 'lucide-react'
+import { Briefcase, Building2, Compass, Plus, Rocket, Search, Settings, Trash2, X } from 'lucide-react'
 import type { SessionSummary, StatusType, VerdictType } from '../types'
 
 interface SidebarProps {
-  mode: 'triage' | 'discover'
+  profileLabel?: string
+  mode: 'triage' | 'discover' | 'pursuits'
   discoverNewCount: number
-  onChangeMode: (mode: 'triage' | 'discover') => void
+  pursuitActiveCount: number
+  onChangeMode: (mode: 'triage' | 'discover' | 'pursuits') => void
   sessions: SessionSummary[]
   activeSessionId: string | null
   searchQuery: string
@@ -62,7 +64,9 @@ export function Sidebar(p: SidebarProps) {
           </div>
           <div>
             <h1 className="text-sm font-semibold tracking-tight text-slate-100">Role Triage</h1>
-            <p className="text-[11px] text-slate-400">Local Job Analyst</p>
+            <p className="text-[11px] text-slate-400">
+              {p.profileLabel?.trim() || 'Local Job Analyst'}
+            </p>
           </div>
         </div>
         <button
@@ -74,11 +78,11 @@ export function Sidebar(p: SidebarProps) {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 border-b border-slate-800 px-3 py-2">
+      <div className="grid grid-cols-3 gap-1 border-b border-slate-800 px-2.5 py-2">
         <button
           type="button"
           onClick={() => p.onChangeMode('triage')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition ${
             p.mode === 'triage'
               ? 'bg-slate-800 text-slate-100 ring-1 ring-slate-700'
               : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
@@ -90,7 +94,7 @@ export function Sidebar(p: SidebarProps) {
         <button
           type="button"
           onClick={() => p.onChangeMode('discover')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition ${
             p.mode === 'discover'
               ? 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/40'
               : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
@@ -101,6 +105,23 @@ export function Sidebar(p: SidebarProps) {
           {p.discoverNewCount > 0 && (
             <span className="rounded-full bg-sky-500 px-1.5 py-0.2 text-[10px] font-semibold text-slate-950">
               {p.discoverNewCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => p.onChangeMode('pursuits')}
+          className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition ${
+            p.mode === 'pursuits'
+              ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
+              : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+          }`}
+        >
+          <Rocket className="h-3.5 w-3.5" />
+          Pursuits
+          {p.pursuitActiveCount > 0 && (
+            <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[10px] font-semibold text-slate-950">
+              {p.pursuitActiveCount}
             </span>
           )}
         </button>

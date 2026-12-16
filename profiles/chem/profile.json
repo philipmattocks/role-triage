@@ -1,0 +1,148 @@
+{
+  "profile_label": "R&D, Polymers & Formulation",
+  "candidate_domain": "R&D / NPD Manager, Chartered Chemist (CChem) & PhD Chemical Engineer specializing in polymer formulations, sustainable biomaterials, adhesives/silicones, consumer & specialty products, and pharmaceuticals",
+  "preferences": {
+    "currency": "GBP (£)",
+    "current_salary": "",
+    "target_salary_min": "",
+    "target_salary_ideal": "",
+    "salary_notes": "Fill in current and target salary in Settings -> Preferences.",
+    "work_mode": "avoid_onsite_only",
+    "max_office_days": 4,
+    "preferred_locations": "London (East/Central), Hertfordshire (Ware, Harlow, Stevenage, Welwyn, Hoddesdon), Essex, Cambridgeshire (Cambridge, Royston), Kent, Surrey, Berkshire (Slough, Reading)",
+    "commute_notes": "Based in Leytonstone, East London (E11) with a car (easy access to A12, M11, A406, M25, Central Line, Elizabeth Line via Stratford). Commutable London or M11/A12/M25-corridor sites preferred.",
+    "dealbreakers": [
+      "Strictly 5 days/week on-site with zero WFH flexibility (currently has 1 day/week WFH minimum)",
+      "Uncommutable location from Leytonstone (E11) without relocation (e.g. North West, Scotland, Midlands unless mostly remote)"
+    ],
+    "nice_to_haves": [
+      "2+ days/week WFH or flexible hybrid R&D leadership / lab-plus-strategy role",
+      "R&D Manager, Head of R&D, NPD Manager, Principal/Lead Formulation or Polymer Scientist seniority",
+      "Sustainable/bio-based materials, polymers, adhesives/coatings/silicones, packaging/FMCG/personal care, medical devices/biomaterials, specialty chemicals, or pharmaceuticals",
+      "Concept-to-launch ownership, IP/patents, university/external collaborations, and team mentoring"
+    ],
+    "extra_notes": "PhD Chemist (CChem) & Chemical Engineer with 10+ years in polymer formulations, 3 patents, currently R&D Manager (plastic-free bio-leather from spent grain) and previously NPD Manager & Senior Formulation Chemist in silicone adhesives (Sugru/FormFormForm). Cast a wide net across sustainable materials/packaging, polymers/adhesives/coatings, FMCG/personal care/consumer products, medical devices/wound care, specialty chemicals, and pharmaceuticals."
+  },
+  "model_config_settings": {
+    "default_model": "~google/gemini-neon-latest",
+    "enable_web_search": true,
+    "enable_web_fetch": true,
+    "search_engine": "native",
+    "fetch_engine": "auto",
+    "reasoning_effort": "medium",
+    "max_output_tokens": 16384,
+    "max_tool_calls": 12,
+    "user_location_city": "London",
+    "user_location_country": "GB"
+  },
+  "discovery": {
+    "enabled_on_startup": true,
+    "scan_interval_hours": 24,
+    "queries": [
+      "\"R&D Manager\" OR \"Head of R&D\" materials OR polymer OR formulation OR chemistry London OR Cambridge OR Hertfordshire OR Essex",
+      "\"Product Development Manager\" OR \"NPD Manager\" formulation OR materials OR polymer OR packaging OR consumer London OR South East UK",
+      "\"Polymer Chemist\" OR \"Polymer Scientist\" OR \"Materials Scientist\" sustainable OR bio OR adhesives OR coatings London OR Cambridge OR Hertfordshire OR Essex",
+      "\"Formulation Scientist\" OR \"Formulation Chemist\" OR \"Formulation Manager\" London OR Hertfordshire OR Essex OR Kent OR Surrey OR Cambridge",
+      "\"Principal Scientist\" OR \"Lead Scientist\" formulation OR materials OR polymer OR packaging OR consumer London OR Cambridge OR Hertfordshire",
+      "\"Pharmaceutical\" OR \"Medical Device\" OR \"Biomaterials\" Formulation OR Polymer Scientist London OR Ware OR Stevenage OR Cambridge"
+    ],
+    "include_broad_web": true,
+    "include_google_careers": false,
+    "include_workday": true,
+    "include_science_boards": true,
+    "location_keywords": [
+      "london",
+      "leytonstone",
+      "stratford",
+      "essex",
+      "harlow",
+      "hertfordshire",
+      "ware",
+      "stevenage",
+      "hoddesdon",
+      "welwyn",
+      "hatfield",
+      "hertford",
+      "royston",
+      "cambridge",
+      "cambridgeshire",
+      "kent",
+      "dartford",
+      "sittingbourne",
+      "sandwich",
+      "surrey",
+      "guildford",
+      "leatherhead",
+      "weybridge",
+      "slough",
+      "reading",
+      "maidenhead",
+      "berkshire",
+      "buckinghamshire",
+      "south east",
+      "uk",
+      "united kingdom",
+      "remote",
+      "hybrid"
+    ],
+    "exclude_title_keywords": [
+      "intern",
+      "internship",
+      "placement",
+      "graduate",
+      "apprentice",
+      "junior",
+      "technician",
+      "research assistant",
+      "account executive",
+      "sales",
+      "business development",
+      "dispensing",
+      "retail pharmacist",
+      "community pharmacist",
+      "locum",
+      "pharmacy technician",
+      "clinical research associate",
+      "medical science liaison",
+      "pharmacovigilance"
+    ],
+    "screening_model": "~google/gemini-flash-latest",
+    "max_results_per_query": 10,
+    "min_badge_score": 7.0
+  },
+  "watchlist": [
+    {
+      "name": "Unilever",
+      "url": "https://unilever.wd3.myworkdayjobs.com/Unilever_Experienced_Professionals"
+    },
+    {
+      "name": "H.B. Fuller",
+      "url": "https://hbfuller.wd1.myworkdayjobs.com/Careers"
+    },
+    {
+      "name": "PPG",
+      "url": "https://ppg.wd5.myworkdayjobs.com/PPG_Careers"
+    },
+    {
+      "name": "3M",
+      "url": "https://3m.wd1.myworkdayjobs.com/Search"
+    },
+    {
+      "name": "Dow",
+      "url": "https://dow.wd1.myworkdayjobs.com/ExternalCareers"
+    },
+    {
+      "name": "ConvaTec",
+      "url": "https://convatec.wd1.myworkdayjobs.com/ConvaTec"
+    },
+    {
+      "name": "GSK",
+      "url": "https://gsk.wd5.myworkdayjobs.com/GSKCareers"
+    },
+    {
+      "name": "AstraZeneca",
+      "url": "https://astrazeneca.wd3.myworkdayjobs.com/Careers"
+    }
+  ]
+}
+

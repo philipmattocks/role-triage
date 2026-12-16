@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Building2,
+  Calendar,
   Compass,
   Loader2,
   RefreshCw,
@@ -17,6 +18,7 @@ import type {
   OpenRouterModel,
   WatchlistCompany,
 } from '../types'
+import { formatDiscoveredDateLabel, groupDiscoveredJobsByDate } from '../utils/discoverDates'
 import { DiscoverJobDetail } from './DiscoverJobDetail'
 import { DiscoverySettingsPanel } from './DiscoverySettingsPanel'
 
@@ -26,6 +28,7 @@ interface DiscoverViewProps {
   apiKeyConfigured: boolean
   onSaveDiscoveryConfig: (next: DiscoveryConfig) => Promise<void>
   onDeepTriageJob: (job: DiscoveredJob) => void
+  onPursueJob: (job: DiscoveredJob) => void
   onOpenSession: (sessionId: string) => void
   onSummaryChange: (summary: DiscoverSummary) => void
 }
@@ -42,12 +45,83 @@ function formatRunCost(cost: number): string {
   return cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(3)}`
 }
 
+function DiscoverJobCard({
+  job,
+  active,
+  dateBadge,
+  onSelect,
+}: {
+  job: DiscoveredJob
+  active: boolean
+  dateBadge?: string
+  onSelect: () => void
+}) {
+  return (
+    <li>
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onSelect}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') onSelect()
+        }}
+        className={`cursor-pointer rounded-xl border p-3 transition ${
+          active
+            ? 'border-sky-500/40 bg-slate-800/90'
+            : 'border-slate-800/70 bg-slate-900/40 hover:border-slate-700'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-slate-100">
+              <Building2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <span className="truncate">{job.company}</span>
+            </p>
+            <p className="mt-0.5 line-clamp-1 text-xs text-slate-300">{job.title}</p>
+          </div>
+          <span
+            className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${scoreTone(
+              job.quick_score,
+            )}`}
+          >
+            {job.quick_score !== null ? `${job.quick_score}/10` : '—'}
+          </span>
+        </div>
+
+        {job.one_line_summary && (
+          <p className="mt-1.5 line-clamp-2 text-[11px] text-slate-400">
+            {job.one_line_summary}
+          </p>
+        )}
+
+        <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+          <span className="rounded bg-slate-950 px-1.5 py-0.5 uppercase">
+            {job.source_type}
+          </span>
+          {job.location && (
+            <span className="truncate rounded bg-slate-950 px-1.5 py-0.5">
+              {job.location}
+            </span>
+          )}
+          {job.salary && (
+            <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
+              {job.salary}
+            </span>
+          )}
+          {dateBadge && <span className="ml-auto text-[10px] text-slate-500">{dateBadge}</span>}
+        </div>
+      </div>
+    </li>
+  )
+}
+
 export function DiscoverView({
   settings,
   models,
   apiKeyConfigured,
   onSaveDiscoveryConfig,
   onDeepTriageJob,
+  onPursueJob,
   onOpenSession,
   onSummaryChange,
 }: DiscoverViewProps) {
@@ -58,6 +132,7 @@ export function DiscoverView({
 
   const [statusFilter, setStatusFilter] = useState<string>('new')
   const [minScore, setMinScore] = useState<string>('')
+  const [sortMode, setSortMode] = useState<'date' | 'score'>('date')
   const [searchText, setSearchText] = useState('')
   const [titleFilter, setTitleFilter] = useState('')
   const [showConfig, setShowConfig] = useState(false)
@@ -81,16 +156,25 @@ export function DiscoverView({
     setSummary(sum)
     onSummaryChange(sum)
     setWatchlist(wl)
-    setSelectedJobId((prev) =>
-      prev && jobList.some((j) => j.id === prev) ? prev : (jobList[0]?.id ?? null),
-    )
   }, [statusFilter, minScore, searchText, titleFilter, onSummaryChange])
 
   useEffect(() => {
     refresh()
   }, [refresh])
 
-  const selectedJob = jobs.find((j) => j.id === selectedJobId) ?? null
+  const dateGroups = useMemo(() => groupDiscoveredJobsByDate(jobs), [jobs])
+  const orderedJobs = useMemo(
+    () => (sortMode === 'date' ? dateGroups.flatMap((g) => g.jobs) : jobs),
+    [sortMode, dateGroups, jobs],
+  )
+
+  useEffect(() => {
+    setSelectedJobId((prev) =>
+      prev && orderedJobs.some((j) => j.id === prev) ? prev : (orderedJobs[0]?.id ?? null),
+    )
+  }, [orderedJobs])
+
+  const selectedJob = orderedJobs.find((j) => j.id === selectedJobId) ?? null
 
   const handleScanNow = async () => {
     if (isScanning) return
@@ -253,10 +337,11 @@ export function DiscoverView({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Filter by status"
                 className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300"
               >
                 <option value="new">New</option>
@@ -268,6 +353,7 @@ export function DiscoverView({
               <select
                 value={minScore}
                 onChange={(e) => setMinScore(e.target.value)}
+                aria-label="Filter by minimum score"
                 className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300"
               >
                 <option value="">Any score</option>
@@ -275,80 +361,77 @@ export function DiscoverView({
                 <option value="7">Score ≥ 7</option>
                 <option value="6">Score ≥ 6</option>
               </select>
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as 'date' | 'score')}
+                aria-label="Group or sort discovered roles"
+                className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300"
+              >
+                <option value="date">By date</option>
+                <option value="score">By score</option>
+              </select>
             </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-2">
-            {jobs.length === 0 ? (
+            {orderedJobs.length === 0 ? (
               <div className="px-4 py-10 text-center text-xs text-slate-500">
                 No jobs in this view yet.
                 <br />
                 Click <strong className="text-slate-300">Scan Now</strong> to search live ATS
                 boards & career pages.
               </div>
-            ) : (
-              <ul className="space-y-1.5">
-                {jobs.map((job) => {
-                  const active = job.id === selectedJob?.id
+            ) : sortMode === 'date' ? (
+              <div className="space-y-3">
+                {dateGroups.map((group) => {
+                  const isToday = group.label === 'Today'
                   return (
-                    <li key={job.id}>
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSelectedJobId(job.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') setSelectedJobId(job.id)
-                        }}
-                        className={`cursor-pointer rounded-xl border p-3 transition ${
-                          active
-                            ? 'border-sky-500/40 bg-slate-800/90'
-                            : 'border-slate-800/70 bg-slate-900/40 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-slate-100">
-                              <Building2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                              <span className="truncate">{job.company}</span>
-                            </p>
-                            <p className="mt-0.5 line-clamp-1 text-xs text-slate-300">
-                              {job.title}
-                            </p>
-                          </div>
-                          <span
-                            className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${scoreTone(
-                              job.quick_score,
-                            )}`}
-                          >
-                            {job.quick_score !== null ? `${job.quick_score}/10` : '—'}
-                          </span>
-                        </div>
-
-                        {job.one_line_summary && (
-                          <p className="mt-1.5 line-clamp-2 text-[11px] text-slate-400">
-                            {job.one_line_summary}
-                          </p>
+                    <section key={group.dateKey} aria-label={`Discovered ${group.label}`}>
+                      <div className="sticky top-0 z-10 mb-1.5 flex items-center gap-2 bg-slate-950/95 px-1 py-1 backdrop-blur-xs">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${
+                            isToday
+                              ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                              : 'border-slate-700/80 bg-slate-900 text-slate-300'
+                          }`}
+                        >
+                          <Calendar className="h-2.5 w-2.5" />
+                          {group.label}
+                        </span>
+                        {group.dateText && (group.label === 'Today' || group.label === 'Yesterday') && (
+                          <span className="text-[10px] text-slate-500">{group.dateText}</span>
                         )}
-
-                        <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
-                          <span className="rounded bg-slate-950 px-1.5 py-0.5 uppercase">
-                            {job.source_type}
-                          </span>
-                          {job.location && (
-                            <span className="truncate rounded bg-slate-950 px-1.5 py-0.5">
-                              {job.location}
-                            </span>
-                          )}
-                          {job.salary && (
-                            <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
-                              {job.salary}
-                            </span>
-                          )}
-                        </div>
+                        <div className="h-px flex-1 bg-slate-800/80" />
+                        <span className="text-[10px] font-medium tabular-nums text-slate-500">
+                          {group.jobs.length}
+                        </span>
                       </div>
-                    </li>
+
+                      <ul className="space-y-1.5">
+                        {group.jobs.map((job) => (
+                          <DiscoverJobCard
+                            key={job.id}
+                            job={job}
+                            active={job.id === selectedJob?.id}
+                            onSelect={() => setSelectedJobId(job.id)}
+                          />
+                        ))}
+                      </ul>
+                    </section>
                   )
                 })}
+              </div>
+            ) : (
+              <ul className="space-y-1.5">
+                {orderedJobs.map((job) => (
+                  <DiscoverJobCard
+                    key={job.id}
+                    job={job}
+                    active={job.id === selectedJob?.id}
+                    dateBadge={formatDiscoveredDateLabel(job.first_seen_at).label}
+                    onSelect={() => setSelectedJobId(job.id)}
+                  />
+                ))}
               </ul>
             )}
           </div>
@@ -362,6 +445,7 @@ export function DiscoverView({
             <DiscoverJobDetail
               job={selectedJob}
               onDeepTriage={onDeepTriageJob}
+              onPursueJob={onPursueJob}
               onOpenSession={onOpenSession}
               onSetStatus={handleSetJobStatus}
               onPinBoard={handlePinJobBoard}

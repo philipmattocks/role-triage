@@ -114,10 +114,38 @@ export function SettingsModal({
 
         <div className="flex-1 overflow-y-auto p-6">
           {tab === 'preferences' && (
-            <PreferencesTab
-              prefs={draft.preferences}
-              onChange={(preferences) => setDraft({ ...draft, preferences })}
-            />
+            <div className="space-y-5">
+              <div className="grid gap-4 rounded-xl border border-slate-800/80 bg-slate-950/40 p-3.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Workspace label (sidebar subtitle)
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.profile_label || ''}
+                    onChange={(e) => setDraft({ ...draft, profile_label: e.target.value })}
+                    placeholder="e.g. R&D, Polymers & Formulation"
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500/60 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Candidate domain (for coach, cover letters & study guides)
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.candidate_domain || ''}
+                    onChange={(e) => setDraft({ ...draft, candidate_domain: e.target.value })}
+                    placeholder="e.g. Chemical Engineer & R&D Formulation Scientist"
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500/60 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <PreferencesTab
+                prefs={draft.preferences}
+                onChange={(preferences) => setDraft({ ...draft, preferences })}
+              />
+            </div>
           )}
           {tab === 'cv' && (
             <div className="space-y-2">

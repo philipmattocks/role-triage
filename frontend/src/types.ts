@@ -50,13 +50,23 @@ export interface ModelConfigSettings {
 }
 
 export type DiscoveredJobStatus = 'new' | 'saved' | 'triaged' | 'dismissed'
-export type AtsProviderType = 'ashby' | 'greenhouse' | 'lever' | 'web'
+export type AtsProviderType =
+  | 'ashby'
+  | 'greenhouse'
+  | 'lever'
+  | 'google'
+  | 'workday'
+  | 'smartrecruiters'
+  | 'web'
 
 export interface DiscoveryConfig {
   enabled_on_startup: boolean
   scan_interval_hours: number
   queries: string[]
   include_broad_web: boolean
+  include_google_careers: boolean
+  include_workday: boolean
+  include_science_boards: boolean
   location_keywords: string[]
   exclude_title_keywords: string[]
   screening_model: string
@@ -65,6 +75,8 @@ export interface DiscoveryConfig {
 }
 
 export interface AppSettings {
+  profile_label: string
+  candidate_domain: string
   base_instructions: string
   cv_markdown: string
   preferences: PreferencesConfig
@@ -181,10 +193,122 @@ export interface DiscoverSummary {
 export interface WatchlistCompany {
   id: string
   name: string
-  ats_type: 'ashby' | 'greenhouse' | 'lever'
+  ats_type: 'ashby' | 'greenhouse' | 'lever' | 'google' | 'workday' | 'smartrecruiters'
   board_slug: string
   careers_url: string
   enabled: boolean
   created_at: string
 }
+
+export type PursuitStageType =
+  | 'Preparing'
+  | 'Applied'
+  | 'Screening'
+  | 'Interviewing'
+  | 'Offer'
+  | 'Closed'
+
+export type InterviewStageType =
+  | 'recruiter'
+  | 'hiring_manager'
+  | 'technical'
+  | 'system_design'
+  | 'case_study'
+  | 'behavioral'
+  | 'final'
+  | 'other'
+
+export type InterviewStageStatus = 'upcoming' | 'completed' | 'cancelled'
+export type StudyPriorityType = 'high' | 'medium' | 'low'
+export type StudyConfidenceType = 'not_started' | 'reviewing' | 'confident'
+
+export interface InterviewStage {
+  id: string
+  pursuit_id: string
+  name: string
+  stage_type: InterviewStageType
+  position: number
+  status: InterviewStageStatus
+  scheduled_at: string
+  interviewer_info: string
+  prep_notes_md: string
+  debrief_notes_md: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PursuitStudyTopic {
+  id: string
+  pursuit_id: string
+  title: string
+  category: string
+  priority: StudyPriorityType
+  confidence: StudyConfidenceType
+  why_it_matters: string
+  guide_md: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PursuitMessage {
+  id: string
+  pursuit_id: string
+  role: 'user' | 'assistant'
+  content: string
+  citations: Citation[]
+  model: string | null
+  usage: Record<string, unknown> | null
+  created_at: string
+}
+
+export interface PursuitReference {
+  id: string
+  pursuit_id: string
+  title: string
+  url: string
+  content: string
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface PursuitSummary {
+  id: string
+  company: string
+  role_title: string
+  job_url: string
+  location: string
+  stage: PursuitStageType
+  fit_score: number | null
+  triage_session_id: string | null
+  discovered_job_id: string | null
+  model: string
+  enable_web_search: boolean
+  enable_web_fetch: boolean
+  active_doc_ids: string[]
+  stage_count: number
+  topic_count: number
+  message_count: number
+  total_input_tokens: number
+  total_output_tokens: number
+  total_cost: number
+  created_at: string
+  updated_at: string
+}
+
+export interface PursuitDetail extends PursuitSummary {
+  compensation_notes: string
+  contacts_notes: string
+  job_description: string
+  triage_summary: string
+  positioning_md: string
+  cv_review_md: string
+  tailored_cv_md: string
+  cover_letter_md: string
+  stages: InterviewStage[]
+  study_topics: PursuitStudyTopic[]
+  references: PursuitReference[]
+  messages: PursuitMessage[]
+}
+
 

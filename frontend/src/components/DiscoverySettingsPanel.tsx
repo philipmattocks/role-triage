@@ -65,8 +65,9 @@ export function DiscoverySettingsPanel({
           <div>
             <h3 className="text-sm font-semibold text-slate-100">Discovery Queries & Filters</h3>
             <p className="text-xs text-slate-400">
-              Searches Ashby, Greenhouse, Lever, and company career pages for your queries, then
-              screens new roles cheaply against your CV.
+              Searches Ashby, Greenhouse, Lever, SmartRecruiters, Workday, specialist chemistry &
+              science boards, Google Careers, and company career pages, then screens new roles
+              against your CV.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -210,6 +211,33 @@ export function DiscoverySettingsPanel({
                 />
                 Also search custom company career pages
               </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={draft.include_workday ?? false}
+                  onChange={(e) => setDraft({ ...draft, include_workday: e.target.checked })}
+                  className="accent-sky-500"
+                />
+                Also search Workday boards (Pharma, FMCG, Chemicals)
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={draft.include_science_boards ?? false}
+                  onChange={(e) => setDraft({ ...draft, include_science_boards: e.target.checked })}
+                  className="accent-sky-500"
+                />
+                Also search specialist Chemistry & Science boards
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={draft.include_google_careers ?? true}
+                  onChange={(e) => setDraft({ ...draft, include_google_careers: e.target.checked })}
+                  className="accent-sky-500"
+                />
+                Also search Google & DeepMind Careers
+              </label>
             </div>
           </div>
         </div>
@@ -222,7 +250,7 @@ export function DiscoverySettingsPanel({
               type="text"
               value={pinUrl}
               onChange={(e) => setPinUrl(e.target.value)}
-              placeholder="https://jobs.ashbyhq.com/company or boards.greenhouse.io/company"
+              placeholder="Workday (*.myworkdayjobs.com), Greenhouse, Ashby, Lever, or SmartRecruiters URL"
               className="min-w-[280px] flex-1 rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500/60 focus:outline-none"
             />
             <input

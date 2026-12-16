@@ -11,8 +11,11 @@ from typing import Any, Iterator
 from backend.config import (
     DEFAULT_MODEL,
     PROJECT_ROOT,
+    get_active_profile_name,
     get_db_path,
     get_instructions_path,
+    get_profile_config_path,
+    get_profile_context_docs_dir,
 )
 from backend.models import (
     AppSettings,
@@ -23,9 +26,23 @@ from backend.models import (
     DiscoveredJob,
     DiscoveredJobUpdate,
     DiscoveryRun,
+    InterviewStage,
+    InterviewStageCreate,
+    InterviewStageUpdate,
     MessageRecord,
     ModelConfig,
     PreferencesConfig,
+    PursuitCreate,
+    PursuitDetail,
+    PursuitMessage,
+    PursuitReference,
+    PursuitReferenceCreate,
+    PursuitReferenceUpdate,
+    PursuitStudyTopic,
+    PursuitStudyTopicCreate,
+    PursuitStudyTopicUpdate,
+    PursuitSummary,
+    PursuitUpdate,
     SessionDetail,
     SessionSummary,
     SessionUpdate,
@@ -63,8 +80,9 @@ def _extract_usage_cost(usage: dict[str, Any]) -> float:
 
 
 class Database:
-    def __init__(self, db_path: Path | None = None) -> None:
-        self.db_path = db_path or get_db_path()
+    def __init__(self, db_path: Path | None = None, profile_name: str | None = None) -> None:
+        self.profile_name = profile_name if profile_name is not None else get_active_profile_name()
+        self.db_path = db_path or get_db_path(self.profile_name)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
         self._seed_defaults()
@@ -187,8 +205,114 @@ class Database:
                     created_at TEXT NOT NULL,
                     UNIQUE(ats_type, board_slug)
                 );
+
+                CREATE TABLE IF NOT EXISTS pursuits (
+                    id TEXT PRIMARY KEY,
+                    company TEXT NOT NULL,
+                    role_title TEXT NOT NULL,
+                    job_url TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    stage TEXT NOT NULL DEFAULT 'Preparing',
+                    fit_score REAL,
+                    triage_session_id TEXT,
+                    discovered_job_id TEXT,
+                    compensation_notes TEXT NOT NULL DEFAULT '',
+                    contacts_notes TEXT NOT NULL DEFAULT '',
+                    job_description TEXT NOT NULL DEFAULT '',
+                    triage_summary TEXT NOT NULL DEFAULT '',
+                    positioning_md TEXT NOT NULL DEFAULT '',
+                    cv_review_md TEXT NOT NULL DEFAULT '',
+                    tailored_cv_md TEXT NOT NULL DEFAULT '',
+                    cover_letter_md TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL,
+                    enable_web_search INTEGER NOT NULL DEFAULT 1,
+                    enable_web_fetch INTEGER NOT NULL DEFAULT 1,
+                    active_doc_ids TEXT NOT NULL DEFAULT '[]',
+                    total_input_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_output_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_cost REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_pursuits_updated
+                    ON pursuits(updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS interview_stages (
+                    id TEXT PRIMARY KEY,
+                    pursuit_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    stage_type TEXT NOT NULL DEFAULT 'other',
+                    position INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'upcoming',
+                    scheduled_at TEXT NOT NULL DEFAULT '',
+                    interviewer_info TEXT NOT NULL DEFAULT '',
+                    prep_notes_md TEXT NOT NULL DEFAULT '',
+                    debrief_notes_md TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (pursuit_id) REFERENCES pursuits(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_interview_stages_pursuit
+                    ON interview_stages(pursuit_id, position ASC, created_at ASC);
+
+                CREATE TABLE IF NOT EXISTS pursuit_study_topics (
+                    id TEXT PRIMARY KEY,
+                    pursuit_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'Technical',
+                    priority TEXT NOT NULL DEFAULT 'medium',
+                    confidence TEXT NOT NULL DEFAULT 'not_started',
+                    why_it_matters TEXT NOT NULL DEFAULT '',
+                    guide_md TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (pursuit_id) REFERENCES pursuits(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_study_topics_pursuit
+                    ON pursuit_study_topics(pursuit_id, created_at ASC);
+
+                CREATE TABLE IF NOT EXISTS pursuit_messages (
+                    id TEXT PRIMARY KEY,
+                    pursuit_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    citations_json TEXT NOT NULL DEFAULT '[]',
+                    model TEXT,
+                    usage_json TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (pursuit_id) REFERENCES pursuits(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_pursuit_messages_created
+                    ON pursuit_messages(pursuit_id, created_at ASC);
+
+                CREATE TABLE IF NOT EXISTS pursuit_references (
+                    id TEXT PRIMARY KEY,
+                    pursuit_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (pursuit_id) REFERENCES pursuits(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_pursuit_references_pursuit
+                    ON pursuit_references(pursuit_id, created_at ASC);
                 """
             )
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(pursuits)").fetchall()
+            }
+            if "cover_letter_md" not in cols:
+                conn.execute(
+                    "ALTER TABLE pursuits ADD COLUMN cover_letter_md TEXT NOT NULL DEFAULT ''"
+                )
 
     def _seed_defaults(self) -> None:
         with self.connect() as conn:
@@ -205,9 +329,56 @@ class Database:
             if doc_count == 0:
                 self._seed_workspace_docs(conn)
 
+            watchlist_count = conn.execute("SELECT COUNT(*) FROM watchlist_companies").fetchone()[0]
+            if watchlist_count == 0:
+                self._seed_profile_watchlist(conn)
+
+    def _load_profile_json(self) -> dict[str, Any]:
+        cfg_path = get_profile_config_path(self.profile_name)
+        if cfg_path is None or not cfg_path.exists():
+            return {}
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
     def build_default_settings_from_files(self) -> AppSettings:
-        instructions_path = get_instructions_path()
+        instructions_path = get_instructions_path(self.profile_name)
         base_instructions, cv_markdown, raw_prefs = parse_instructions_file(instructions_path)
+        profile_cfg = self._load_profile_json()
+
+        if profile_cfg:
+            from backend.models import DiscoveryConfig
+
+            prefs_data = profile_cfg.get("preferences")
+            prefs = (
+                PreferencesConfig.model_validate(prefs_data)
+                if isinstance(prefs_data, dict)
+                else PreferencesConfig()
+            )
+            model_data = profile_cfg.get("model_config_settings")
+            model_cfg = (
+                ModelConfig.model_validate(model_data)
+                if isinstance(model_data, dict)
+                else ModelConfig(default_model=DEFAULT_MODEL)
+            )
+            discovery_data = profile_cfg.get("discovery")
+            discovery_cfg = (
+                DiscoveryConfig.model_validate(discovery_data)
+                if isinstance(discovery_data, dict)
+                else DiscoveryConfig()
+            )
+            return AppSettings(
+                profile_label=str(profile_cfg.get("profile_label") or ""),
+                candidate_domain=str(profile_cfg.get("candidate_domain") or ""),
+                base_instructions=base_instructions,
+                cv_markdown=cv_markdown,
+                preferences=prefs,
+                model_config_settings=model_cfg,
+                discovery=discovery_cfg,
+            )
+
         prefs = PreferencesConfig()
         if raw_prefs:
             prefs.salary_notes = (
@@ -225,6 +396,37 @@ class Database:
         )
 
     def _seed_workspace_docs(self, conn: sqlite3.Connection) -> None:
+        if self.profile_name:
+            docs_dir = get_profile_context_docs_dir(self.profile_name)
+            if docs_dir is None:
+                return
+            for md_path in sorted(docs_dir.glob("*.md")):
+                content = md_path.read_text(encoding="utf-8").strip()
+                if not content:
+                    continue
+                now = utc_now()
+                title = md_path.stem.replace("_", " ").replace("-", " ").strip().title()
+                first_line = content.splitlines()[0].strip()
+                if first_line.startswith("#"):
+                    title = first_line.lstrip("#").strip() or title
+                conn.execute(
+                    """
+                    INSERT INTO context_docs (id, title, description, content, enabled_by_default, source_path, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        title[:200],
+                        f"Seeded from {md_path.name}",
+                        content,
+                        1,
+                        md_path.name,
+                        now,
+                        now,
+                    ),
+                )
+            return
+
         allianz_path = PROJECT_ROOT / "ALLIANZ_CLAIMS_PROJECT.MD"
         if allianz_path.exists():
             now = utc_now()
@@ -242,6 +444,44 @@ class Database:
                     1,
                     str(allianz_path.name),
                     now,
+                    now,
+                ),
+            )
+
+    def _seed_profile_watchlist(self, conn: sqlite3.Connection) -> None:
+        profile_cfg = self._load_profile_json()
+        raw_watchlist = profile_cfg.get("watchlist")
+        if not isinstance(raw_watchlist, list):
+            return
+        from backend.ats_clients import canonicalize_url, infer_known_ats_from_url, parse_ats_url
+
+        now = utc_now()
+        for entry in raw_watchlist:
+            if not isinstance(entry, dict):
+                continue
+            url = str(entry.get("url") or "").strip()
+            if not url:
+                continue
+            parsed = parse_ats_url(url)
+            known_company: str | None = None
+            if parsed is None:
+                known = infer_known_ats_from_url(url)
+                if known is not None:
+                    parsed, known_company = known
+            if parsed is None:
+                continue
+            name = str(entry.get("name") or "").strip() or known_company or parsed.board_slug
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO watchlist_companies (id, name, ats_type, board_slug, careers_url, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    name,
+                    parsed.ats_type,
+                    parsed.board_slug,
+                    canonicalize_url(url),
                     now,
                 ),
             )
@@ -922,4 +1162,626 @@ class Database:
             careers_url=row["careers_url"],
             enabled=bool(row["enabled"]),
             created_at=row["created_at"],
+        )
+
+    # ---------- Active Pursuits ----------
+
+    def list_pursuits(
+        self,
+        stage: str | None = None,
+        query: str | None = None,
+    ) -> list[PursuitSummary]:
+        sql = """
+            SELECT p.*,
+                (SELECT COUNT(*) FROM interview_stages s WHERE s.pursuit_id = p.id) AS stage_count,
+                (SELECT COUNT(*) FROM pursuit_study_topics t WHERE t.pursuit_id = p.id) AS topic_count,
+                (SELECT COUNT(*) FROM pursuit_messages m WHERE m.pursuit_id = p.id) AS message_count
+            FROM pursuits p
+            WHERE 1=1
+        """
+        params: list[Any] = []
+        if stage and stage != "all":
+            if stage == "active":
+                sql += " AND p.stage != 'Closed'"
+            else:
+                sql += " AND p.stage = ?"
+                params.append(stage)
+        if query and query.strip():
+            like = f"%{query.strip()}%"
+            sql += " AND (p.company LIKE ? OR p.role_title LIKE ? OR p.location LIKE ?)"
+            params.extend([like, like, like])
+        sql += " ORDER BY p.updated_at DESC"
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_pursuit_summary(r) for r in rows]
+
+    def count_active_pursuits(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM pursuits WHERE stage != 'Closed'").fetchone()
+            return int(row[0]) if row else 0
+
+    def get_pursuit_by_session(self, session_id: str) -> PursuitDetail | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM pursuits WHERE triage_session_id = ? LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return self.get_pursuit(row["id"])
+
+    def get_pursuit_by_discovered_job(self, job_id: str) -> PursuitDetail | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM pursuits WHERE discovered_job_id = ? LIMIT 1",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return self.get_pursuit(row["id"])
+
+    def create_pursuit(self, payload: PursuitCreate) -> PursuitDetail:
+        settings = self.get_settings()
+        m_cfg = settings.model_config_settings
+        active_doc_ids = payload.active_doc_ids
+        if active_doc_ids is None:
+            active_doc_ids = [d.id for d in self.list_context_docs() if d.enabled_by_default]
+
+        pursuit_id = str(uuid.uuid4())
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pursuits (
+                    id, company, role_title, job_url, location, stage, fit_score,
+                    triage_session_id, discovered_job_id, compensation_notes, contacts_notes,
+                    job_description, triage_summary, tailored_cv_md, model,
+                    enable_web_search, enable_web_fetch, active_doc_ids, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pursuit_id,
+                    payload.company.strip(),
+                    payload.role_title.strip(),
+                    payload.job_url.strip(),
+                    payload.location.strip(),
+                    payload.stage,
+                    payload.fit_score,
+                    payload.triage_session_id,
+                    payload.discovered_job_id,
+                    payload.compensation_notes,
+                    payload.contacts_notes,
+                    payload.job_description,
+                    payload.triage_summary,
+                    settings.cv_markdown,
+                    payload.model or m_cfg.default_model,
+                    1 if (m_cfg.enable_web_search if payload.enable_web_search is None else payload.enable_web_search) else 0,
+                    1 if (m_cfg.enable_web_fetch if payload.enable_web_fetch is None else payload.enable_web_fetch) else 0,
+                    json.dumps(active_doc_ids),
+                    now,
+                    now,
+                ),
+            )
+        detail = self.get_pursuit(pursuit_id)
+        assert detail is not None
+        return detail
+
+    def get_pursuit(self, pursuit_id: str) -> PursuitDetail | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT p.*,
+                    (SELECT COUNT(*) FROM interview_stages s WHERE s.pursuit_id = p.id) AS stage_count,
+                    (SELECT COUNT(*) FROM pursuit_study_topics t WHERE t.pursuit_id = p.id) AS topic_count,
+                    (SELECT COUNT(*) FROM pursuit_messages m WHERE m.pursuit_id = p.id) AS message_count
+                FROM pursuits p WHERE p.id = ?
+                """,
+                (pursuit_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            stage_rows = conn.execute(
+                "SELECT * FROM interview_stages WHERE pursuit_id = ? ORDER BY position ASC, created_at ASC",
+                (pursuit_id,),
+            ).fetchall()
+            topic_rows = conn.execute(
+                "SELECT * FROM pursuit_study_topics WHERE pursuit_id = ? ORDER BY created_at ASC",
+                (pursuit_id,),
+            ).fetchall()
+            ref_rows = conn.execute(
+                "SELECT * FROM pursuit_references WHERE pursuit_id = ? ORDER BY created_at ASC",
+                (pursuit_id,),
+            ).fetchall()
+            msg_rows = conn.execute(
+                "SELECT * FROM pursuit_messages WHERE pursuit_id = ? ORDER BY created_at ASC, rowid ASC",
+                (pursuit_id,),
+            ).fetchall()
+            summary = self._row_to_pursuit_summary(row)
+            return PursuitDetail(
+                **summary.model_dump(),
+                compensation_notes=row["compensation_notes"],
+                contacts_notes=row["contacts_notes"],
+                job_description=row["job_description"],
+                triage_summary=row["triage_summary"],
+                positioning_md=row["positioning_md"],
+                cv_review_md=row["cv_review_md"],
+                tailored_cv_md=row["tailored_cv_md"],
+                cover_letter_md=row["cover_letter_md"] if "cover_letter_md" in row.keys() else "",
+                stages=[self._row_to_interview_stage(s) for s in stage_rows],
+                study_topics=[self._row_to_study_topic(t) for t in topic_rows],
+                references=[self._row_to_pursuit_reference(r) for r in ref_rows],
+                messages=[self._row_to_pursuit_message(m) for m in msg_rows],
+            )
+
+    def update_pursuit(self, pursuit_id: str, payload: PursuitUpdate) -> PursuitDetail | None:
+        with self.connect() as conn:
+            existing = conn.execute("SELECT * FROM pursuits WHERE id = ?", (pursuit_id,)).fetchone()
+            if existing is None:
+                return None
+            updates = payload.model_dump(exclude_unset=True)
+            fields: list[str] = []
+            params: list[Any] = []
+            text_cols = (
+                "company",
+                "role_title",
+                "job_url",
+                "location",
+                "stage",
+                "fit_score",
+                "compensation_notes",
+                "contacts_notes",
+                "job_description",
+                "triage_summary",
+                "positioning_md",
+                "cv_review_md",
+                "tailored_cv_md",
+                "cover_letter_md",
+                "model",
+            )
+            for col in text_cols:
+                if col in updates:
+                    fields.append(f"{col} = ?")
+                    params.append(updates[col])
+            if "enable_web_search" in updates and updates["enable_web_search"] is not None:
+                fields.append("enable_web_search = ?")
+                params.append(1 if updates["enable_web_search"] else 0)
+            if "enable_web_fetch" in updates and updates["enable_web_fetch"] is not None:
+                fields.append("enable_web_fetch = ?")
+                params.append(1 if updates["enable_web_fetch"] else 0)
+            if "active_doc_ids" in updates and updates["active_doc_ids"] is not None:
+                fields.append("active_doc_ids = ?")
+                params.append(json.dumps(updates["active_doc_ids"]))
+            if fields:
+                fields.append("updated_at = ?")
+                params.append(utc_now())
+                params.append(pursuit_id)
+                conn.execute(f"UPDATE pursuits SET {', '.join(fields)} WHERE id = ?", params)
+        return self.get_pursuit(pursuit_id)
+
+
+    def record_pursuit_usage(self, pursuit_id: str, usage: dict[str, Any] | None) -> None:
+        if not usage or not isinstance(usage, dict):
+            return
+        in_tok = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
+        out_tok = usage.get("output_tokens") or usage.get("completion_tokens") or 0
+        cost = _extract_usage_cost(usage)
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE pursuits
+                SET total_input_tokens = total_input_tokens + ?,
+                    total_output_tokens = total_output_tokens + ?,
+                    total_cost = ROUND(total_cost + ?, 6),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    int(in_tok) if isinstance(in_tok, (int, float)) else 0,
+                    int(out_tok) if isinstance(out_tok, (int, float)) else 0,
+                    float(cost),
+                    now,
+                    pursuit_id,
+                ),
+            )
+
+    def delete_pursuit(self, pursuit_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM pursuits WHERE id = ?", (pursuit_id,))
+            return cur.rowcount > 0
+
+    def _row_to_pursuit_summary(self, row: sqlite3.Row) -> PursuitSummary:
+        try:
+            doc_ids = json.loads(row["active_doc_ids"]) if row["active_doc_ids"] else []
+        except json.JSONDecodeError:
+            doc_ids = []
+        return PursuitSummary(
+            id=row["id"],
+            company=row["company"],
+            role_title=row["role_title"],
+            job_url=row["job_url"],
+            location=row["location"],
+            stage=row["stage"],
+            fit_score=row["fit_score"],
+            triage_session_id=row["triage_session_id"],
+            discovered_job_id=row["discovered_job_id"],
+            model=row["model"],
+            enable_web_search=bool(row["enable_web_search"]),
+            enable_web_fetch=bool(row["enable_web_fetch"]),
+            active_doc_ids=doc_ids,
+            stage_count=row["stage_count"] if "stage_count" in row.keys() else 0,
+            topic_count=row["topic_count"] if "topic_count" in row.keys() else 0,
+            message_count=row["message_count"] if "message_count" in row.keys() else 0,
+            total_input_tokens=int(row["total_input_tokens"] or 0),
+            total_output_tokens=int(row["total_output_tokens"] or 0),
+            total_cost=round(float(row["total_cost"] or 0.0), 6),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    # ---------- Interview Stages ----------
+
+    def create_interview_stage(
+        self,
+        pursuit_id: str,
+        payload: InterviewStageCreate,
+    ) -> InterviewStage | None:
+        with self.connect() as conn:
+            exists = conn.execute("SELECT id FROM pursuits WHERE id = ?", (pursuit_id,)).fetchone()
+            if exists is None:
+                return None
+            pos = payload.position
+            if pos is None:
+                max_row = conn.execute(
+                    "SELECT COALESCE(MAX(position), -1) FROM interview_stages WHERE pursuit_id = ?",
+                    (pursuit_id,),
+                ).fetchone()
+                pos = int(max_row[0]) + 1
+            stage_id = str(uuid.uuid4())
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT INTO interview_stages (
+                    id, pursuit_id, name, stage_type, position, status,
+                    scheduled_at, interviewer_info, prep_notes_md, debrief_notes_md,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    stage_id,
+                    pursuit_id,
+                    payload.name.strip(),
+                    payload.stage_type,
+                    pos,
+                    payload.status,
+                    payload.scheduled_at,
+                    payload.interviewer_info,
+                    payload.prep_notes_md,
+                    payload.debrief_notes_md,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (now, pursuit_id))
+            row = conn.execute("SELECT * FROM interview_stages WHERE id = ?", (stage_id,)).fetchone()
+            return self._row_to_interview_stage(row)
+
+    def get_interview_stage(self, pursuit_id: str, stage_id: str) -> InterviewStage | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM interview_stages WHERE id = ? AND pursuit_id = ?",
+                (stage_id, pursuit_id),
+            ).fetchone()
+            return self._row_to_interview_stage(row) if row else None
+
+    def update_interview_stage(
+        self,
+        pursuit_id: str,
+        stage_id: str,
+        payload: InterviewStageUpdate,
+    ) -> InterviewStage | None:
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM interview_stages WHERE id = ? AND pursuit_id = ?",
+                (stage_id, pursuit_id),
+            ).fetchone()
+            if existing is None:
+                return None
+            updates = payload.model_dump(exclude_unset=True)
+            fields: list[str] = []
+            params: list[Any] = []
+            for col in (
+                "name",
+                "stage_type",
+                "position",
+                "status",
+                "scheduled_at",
+                "interviewer_info",
+                "prep_notes_md",
+                "debrief_notes_md",
+            ):
+                if col in updates:
+                    fields.append(f"{col} = ?")
+                    params.append(updates[col])
+            now = utc_now()
+            if fields:
+                fields.append("updated_at = ?")
+                params.append(now)
+                params.extend([stage_id, pursuit_id])
+                conn.execute(
+                    f"UPDATE interview_stages SET {', '.join(fields)} WHERE id = ? AND pursuit_id = ?",
+                    params,
+                )
+                conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (now, pursuit_id))
+            row = conn.execute("SELECT * FROM interview_stages WHERE id = ?", (stage_id,)).fetchone()
+            return self._row_to_interview_stage(row)
+
+    def delete_interview_stage(self, pursuit_id: str, stage_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM interview_stages WHERE id = ? AND pursuit_id = ?",
+                (stage_id, pursuit_id),
+            )
+            if cur.rowcount > 0:
+                conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (utc_now(), pursuit_id))
+                return True
+            return False
+
+    def _row_to_interview_stage(self, row: sqlite3.Row) -> InterviewStage:
+        return InterviewStage(
+            id=row["id"],
+            pursuit_id=row["pursuit_id"],
+            name=row["name"],
+            stage_type=row["stage_type"],
+            position=int(row["position"]),
+            status=row["status"],
+            scheduled_at=row["scheduled_at"],
+            interviewer_info=row["interviewer_info"],
+            prep_notes_md=row["prep_notes_md"],
+            debrief_notes_md=row["debrief_notes_md"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    # ---------- Pursuit Study Topics ----------
+
+    def create_study_topic(
+        self,
+        pursuit_id: str,
+        payload: PursuitStudyTopicCreate,
+    ) -> PursuitStudyTopic | None:
+        with self.connect() as conn:
+            exists = conn.execute("SELECT id FROM pursuits WHERE id = ?", (pursuit_id,)).fetchone()
+            if exists is None:
+                return None
+            topic_id = str(uuid.uuid4())
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT INTO pursuit_study_topics (
+                    id, pursuit_id, title, category, priority, confidence,
+                    why_it_matters, guide_md, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    topic_id,
+                    pursuit_id,
+                    payload.title.strip(),
+                    payload.category.strip() or "Technical",
+                    payload.priority,
+                    payload.confidence,
+                    payload.why_it_matters,
+                    payload.guide_md,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (now, pursuit_id))
+            row = conn.execute("SELECT * FROM pursuit_study_topics WHERE id = ?", (topic_id,)).fetchone()
+            return self._row_to_study_topic(row)
+
+    def get_study_topic(self, pursuit_id: str, topic_id: str) -> PursuitStudyTopic | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pursuit_study_topics WHERE id = ? AND pursuit_id = ?",
+                (topic_id, pursuit_id),
+            ).fetchone()
+            return self._row_to_study_topic(row) if row else None
+
+
+
+    def update_study_topic(
+        self,
+        pursuit_id: str,
+        topic_id: str,
+        payload: PursuitStudyTopicUpdate,
+    ) -> PursuitStudyTopic | None:
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM pursuit_study_topics WHERE id = ? AND pursuit_id = ?",
+                (topic_id, pursuit_id),
+            ).fetchone()
+            if existing is None:
+                return None
+            updates = payload.model_dump(exclude_unset=True)
+            fields: list[str] = []
+            params: list[Any] = []
+            for col in ("title", "category", "priority", "confidence", "why_it_matters", "guide_md"):
+                if col in updates:
+                    fields.append(f"{col} = ?")
+                    params.append(updates[col])
+            now = utc_now()
+            if fields:
+                fields.append("updated_at = ?")
+                params.append(now)
+                params.extend([topic_id, pursuit_id])
+                conn.execute(
+                    f"UPDATE pursuit_study_topics SET {', '.join(fields)} WHERE id = ? AND pursuit_id = ?",
+                    params,
+                )
+                conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (now, pursuit_id))
+            row = conn.execute("SELECT * FROM pursuit_study_topics WHERE id = ?", (topic_id,)).fetchone()
+            return self._row_to_study_topic(row)
+
+    def delete_study_topic(self, pursuit_id: str, topic_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM pursuit_study_topics WHERE id = ? AND pursuit_id = ?",
+                (topic_id, pursuit_id),
+            )
+            if cur.rowcount > 0:
+                conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (utc_now(), pursuit_id))
+                return True
+            return False
+
+    def _row_to_study_topic(self, row: sqlite3.Row) -> PursuitStudyTopic:
+        return PursuitStudyTopic(
+            id=row["id"],
+            pursuit_id=row["pursuit_id"],
+            title=row["title"],
+            category=row["category"],
+            priority=row["priority"],
+            confidence=row["confidence"],
+            why_it_matters=row["why_it_matters"],
+            guide_md=row["guide_md"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    # ---------- Pursuit Coach Messages ----------
+
+    def add_pursuit_message(
+        self,
+        pursuit_id: str,
+        role: str,
+        content: str,
+        citations: list[Citation] | None = None,
+        model: str | None = None,
+        usage: dict[str, Any] | None = None,
+    ) -> PursuitMessage:
+        msg_id = str(uuid.uuid4())
+        now = utc_now()
+        citations_json = json.dumps([c.model_dump() for c in (citations or [])])
+        usage_json = json.dumps(usage) if usage is not None else None
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pursuit_messages (id, pursuit_id, role, content, citations_json, model, usage_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (msg_id, pursuit_id, role, content, citations_json, model, usage_json, now),
+            )
+            conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (now, pursuit_id))
+            row = conn.execute("SELECT * FROM pursuit_messages WHERE id = ?", (msg_id,)).fetchone()
+            msg = self._row_to_pursuit_message(row)
+        if usage:
+            self.record_pursuit_usage(pursuit_id, usage)
+        return msg
+
+    def _row_to_pursuit_message(self, row: sqlite3.Row) -> PursuitMessage:
+        citations_raw = json.loads(row["citations_json"]) if row["citations_json"] else []
+        citations = [Citation.model_validate(c) for c in citations_raw]
+        usage = json.loads(row["usage_json"]) if row["usage_json"] else None
+        return PursuitMessage(
+            id=row["id"],
+            pursuit_id=row["pursuit_id"],
+            role=row["role"],
+            content=row["content"],
+            citations=citations,
+            model=row["model"],
+            usage=usage,
+            created_at=row["created_at"],
+        )
+
+    # ---------- Pursuit Reference Materials ----------
+
+    def create_pursuit_reference(
+        self,
+        pursuit_id: str,
+        payload: PursuitReferenceCreate,
+    ) -> PursuitReference | None:
+        with self.connect() as conn:
+            exists = conn.execute("SELECT id FROM pursuits WHERE id = ?", (pursuit_id,)).fetchone()
+            if exists is None:
+                return None
+            ref_id = str(uuid.uuid4())
+            now = utc_now()
+            title = payload.title.strip() or payload.url.strip() or "Reference Note"
+            conn.execute(
+                """
+                INSERT INTO pursuit_references (
+                    id, pursuit_id, title, url, content, enabled, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (ref_id, pursuit_id, title[:200], payload.url.strip(), payload.content, now, now),
+            )
+            conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (now, pursuit_id))
+            row = conn.execute("SELECT * FROM pursuit_references WHERE id = ?", (ref_id,)).fetchone()
+            return self._row_to_pursuit_reference(row)
+
+    def get_pursuit_reference(self, pursuit_id: str, ref_id: str) -> PursuitReference | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pursuit_references WHERE id = ? AND pursuit_id = ?",
+                (ref_id, pursuit_id),
+            ).fetchone()
+            return self._row_to_pursuit_reference(row) if row else None
+
+    def update_pursuit_reference(
+        self,
+        pursuit_id: str,
+        ref_id: str,
+        payload: PursuitReferenceUpdate,
+    ) -> PursuitReference | None:
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM pursuit_references WHERE id = ? AND pursuit_id = ?",
+                (ref_id, pursuit_id),
+            ).fetchone()
+            if existing is None:
+                return None
+            updates = payload.model_dump(exclude_unset=True)
+            fields: list[str] = []
+            params: list[Any] = []
+            for col in ("title", "url", "content"):
+                if col in updates and updates[col] is not None:
+                    fields.append(f"{col} = ?")
+                    params.append(updates[col])
+            if "enabled" in updates and updates["enabled"] is not None:
+                fields.append("enabled = ?")
+                params.append(1 if updates["enabled"] else 0)
+            now = utc_now()
+            if fields:
+                fields.append("updated_at = ?")
+                params.append(now)
+                params.extend([ref_id, pursuit_id])
+                conn.execute(
+                    f"UPDATE pursuit_references SET {', '.join(fields)} WHERE id = ? AND pursuit_id = ?",
+                    params,
+                )
+                conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (now, pursuit_id))
+            row = conn.execute("SELECT * FROM pursuit_references WHERE id = ?", (ref_id,)).fetchone()
+            return self._row_to_pursuit_reference(row)
+
+    def delete_pursuit_reference(self, pursuit_id: str, ref_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM pursuit_references WHERE id = ? AND pursuit_id = ?",
+                (ref_id, pursuit_id),
+            )
+            if cur.rowcount > 0:
+                conn.execute("UPDATE pursuits SET updated_at = ? WHERE id = ?", (utc_now(), pursuit_id))
+                return True
+            return False
+
+    def _row_to_pursuit_reference(self, row: sqlite3.Row) -> PursuitReference:
+        return PursuitReference(
+            id=row["id"],
+            pursuit_id=row["pursuit_id"],
+            title=row["title"],
+            url=row["url"],
+            content=row["content"],
+            enabled=bool(row["enabled"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
         )
